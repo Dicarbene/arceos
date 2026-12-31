@@ -9,6 +9,8 @@
 #define fclose arceos_fclose
 #define fflush arceos_fflush
 #define fputc arceos_fputc
+#define fwrite arceos_fwrite
+#define fputs arceos_fputs
 #ifndef AXLIBC_STDIO_SOURCE
 #define AXLIBC_STDIO_SOURCE "../../c/stdio.c"
 #endif
@@ -17,6 +19,8 @@
 #undef fclose
 #undef fflush
 #undef fputc
+#undef fwrite
+#undef fputs
 #undef open
 #undef close
 #undef write
@@ -256,6 +260,61 @@ static void test_flush_recovery(void)
           written_bytes[FILE_BUF_SIZE] == 'C');
 }
 
+static void test_mixed_writes(void)
+{
+    reset_state();
+    FILE *file = open_file();
+    CHECK(arceos_fputc('A', file) != EOF);
+    CHECK(arceos_fwrite("B", 1, 1, file) == 1);
+    CHECK(arceos_fputc('C', file) != EOF);
+    CHECK(arceos_fputs("D", file) >= 0);
+    CHECK(arceos_fclose(file) == 0);
+    CHECK(written_count == 4 && !memcmp(written_bytes, "ABCD", 4));
+
+    /* A failed flush must keep the unwritten suffix ahead of new output. */
+    reset_state();
+    file = open_file();
+    set_buffer(file, "AB");
+    write_steps = 2;
+    write_results[0] = 1;
+    write_results[1] = -1;
+    write_errors[1] = EAGAIN;
+    CHECK(arceos_fwrite("CD", 1, 2, file) == 0 && errno == EAGAIN);
+    CHECK(write_calls == 2 && written_count == 1 && written_bytes[0] == 'A');
+    CHECK(file->buffer_len == 1 && file->buf[0] == 'B');
+    CHECK(arceos_fwrite("CD", 1, 2, file) == 2);
+    CHECK(arceos_fclose(file) == 0);
+    CHECK(written_count == 4 && !memcmp(written_bytes, "ABCD", 4));
+}
+
+static void test_fwrite_boundaries(void)
+{
+    reset_state();
+    FILE *file = open_file();
+    set_buffer(file, "A");
+    CHECK(arceos_fwrite("B", 0, 1, file) == 0);
+    CHECK(arceos_fwrite("B", 1, 0, file) == 0);
+    CHECK(arceos_fwrite("B", (size_t)-1, 2, file) == 0 && errno == EOVERFLOW);
+    CHECK(write_calls == 0 && file->buffer_len == 1 && file->buf[0] == 'A');
+    CHECK(arceos_fclose(file) == 0);
+
+    /* Count complete elements only, even if a short write splits one. */
+    reset_state();
+    file = open_file();
+    write_steps = 4;
+    write_results[0] = -1;
+    write_errors[0] = EINTR;
+    write_results[1] = 3;
+    write_results[2] = -1;
+    write_errors[2] = EIO;
+    write_results[3] = 0;
+    CHECK(arceos_fwrite("ABCD", 2, 2, file) == 1 && errno == EIO);
+    CHECK(write_calls == 3 && written_count == 3 && !memcmp(written_bytes, "ABC", 3));
+    errno = 0;
+    CHECK(arceos_fwrite("D", 1, 1, file) == 0 && errno == EIO);
+    CHECK(arceos_fclose(file) == 0 && written_count == 3);
+}
+
 static void test_static_streams(void)
 {
     reset_state();
@@ -288,6 +347,8 @@ __attribute__((visibility("default"))) int main(void)
     test_success_and_short_writes();
     test_close_errors();
     test_flush_recovery();
+    test_mixed_writes();
+    test_fwrite_boundaries();
     test_static_streams();
     return 0;
 }

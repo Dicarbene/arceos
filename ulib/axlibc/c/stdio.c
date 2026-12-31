@@ -30,24 +30,32 @@ FILE *const stdin = &__stdin_FILE;
 FILE *const stdout = &__stdout_FILE;
 FILE *const stderr = &__stderr_FILE;
 
-static int __fflush(FILE *f)
+static size_t write_bytes(int fd, const char *buf, size_t len)
 {
     size_t written = 0;
-    while (written < f->buffer_len) {
-        ssize_t r = write(f->fd, f->buf + written, f->buffer_len - written);
+    while (written < len) {
+        ssize_t r = write(fd, buf + written, len - written);
         if (r < 0 && errno == EINTR)
             continue;
         if (r <= 0) {
             if (r == 0)
                 errno = EIO;
-            /* A later fflush can retry the bytes that were not written. */
-            f->buffer_len -= written;
-            memmove(f->buf, f->buf + written, f->buffer_len);
-            return EOF;
+            break;
         }
         written += r;
     }
-    f->buffer_len = 0;
+    return written;
+}
+
+static int __fflush(FILE *f)
+{
+    size_t written = write_bytes(f->fd, f->buf, f->buffer_len);
+    f->buffer_len -= written;
+    if (f->buffer_len) {
+        /* A later fflush can retry the bytes that were not written. */
+        memmove(f->buf, f->buf + written, f->buffer_len);
+        return EOF;
+    }
     return 0;
 }
 
@@ -265,16 +273,17 @@ size_t fread(void *restrict destv, size_t size, size_t nmemb, FILE *restrict f)
 
 size_t fwrite(const void *restrict src, size_t size, size_t nmemb, FILE *restrict f)
 {
-    size_t total = size * nmemb;
-    size_t write_len = 0;
-    size_t len = 0;
-    do {
-        len = write(f->fd, src + write_len, total - write_len);
-        if (len < 0)
-            break;
-        write_len += len;
-    } while (len > 0);
-    return write_len == size * nmemb ? nmemb : write_len / size;
+    if (!size || !nmemb)
+        return 0;
+    if (nmemb > (size_t)-1 / size) {
+        errno = EOVERFLOW;
+        return 0;
+    }
+
+    /* Direct writes must not overtake buffered output from fputc or fprintf. */
+    if (__fflush(f) < 0)
+        return 0;
+    return write_bytes(f->fd, src, size * nmemb) / size;
 }
 
 int fputs(const char *restrict s, FILE *restrict f)

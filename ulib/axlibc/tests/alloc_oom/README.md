@@ -35,6 +35,9 @@ It also repeats a failed open after successful allocation, checking that every
 FILE is freed and that the open error is preserved.
 The stdio fixture also checks buffer initialization, partial writes, interrupted
 writes, retry after a failed flush, and fclose cleanup after write or close errors.
+Mixed fputc, fwrite and fputs calls must preserve byte order, including after
+a failed flush and retry. The fixture checks fwrite element counts on partial
+writes and verifies that empty or overflowing requests leave buffered data alone.
 An intentional overflow verifies that UBSan failures stop the test script.
 
 For an actual C application on a 128 MiB x86_64 guest:
